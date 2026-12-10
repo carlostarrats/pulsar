@@ -1,59 +1,91 @@
-# Pulsar
+<p align="center">
+  <img src="icon/icon.png" width="160" alt="Pulsar app icon">
+</p>
 
-A tiny teleprompter for macOS that follows your voice.
+<h1 align="center">Pulsar</h1>
 
-Paste in what you want to say, press start, and talk. Words dim as you say
-them and the text moves up on its own. Make the window as small as you like
-and park it above your video call — it floats over other windows.
+<p align="center">A small teleprompter for macOS that listens and keeps your place as you talk.</p>
 
-- **Follows you, not the script word for word.** Extra words, fillers and
-  small rewordings are fine; it catches up when you get back to the script.
-- **Ignores the other person on the call.** The mic runs through Apple's
+![Pulsar following along: words already said are dimmed, the next word is highlighted](docs/screenshot.png)
+
+## Why
+
+Some people know exactly what they want to say until they start saying it.
+Mid-sentence, the thread slips: you lose your place, wander, or freeze, and
+it's hardest in the moments that matter, like interviews and video calls.
+
+Pulsar is for that. Write down the points you want to make, the way you'd
+say them. Then talk. Pulsar follows along and quietly keeps your place, so a
+glance is enough to find where you are and what comes next. It's a nudge to
+keep your ideas in order, not a script you have to read word for word.
+
+## What it does
+
+- **Follows your voice.** Words dim as you say them, the next word is
+  highlighted, and the text moves up on its own. Nothing to scroll or click.
+- **Lets you say it your own way.** Extra words, fillers, and small rewordings
+  are fine; it catches up when you get back to your notes. Skip a line and it
+  finds you.
+- **Ignores the other person on the call.** The mic goes through Apple's
   voice processing (the same echo cancellation call apps use), which removes
-  whatever your Mac is playing. Headphones make this airtight.
-- **On-device and silent.** Speech is recognized on your Mac with Apple's
-  Speech framework. Pulsar never plays a sound.
-- **Up to 5 scripts**, as tabs down the left side (⌘1–⌘5). Right-click a tab
-  to delete it.
+  what your Mac is playing. Headphones make this airtight.
+- **Stays out of the way.** A black window with white monospace text that
+  floats above other windows. Shrink it to a few lines and park it right above
+  your camera.
+- **Private and silent.** Speech is recognized on your Mac whenever macOS
+  supports on-device recognition for your language (English does on current
+  Macs), so nothing leaves your computer. Pulsar never makes a sound.
+- **Up to five scripts**, as numbered tabs down the left side, so you can keep
+  one per conversation.
 
 ## Controls
 
 | | |
 |---|---|
-| **▶ start / space** | start or stop listening |
-| **edit / done** | paste or change the script |
+| **▶ start** or **space** | start or stop listening |
+| **edit** / **done** | paste in or change the text |
 | **◎ recenter** | scroll back to where you are |
 | **A− / A+** | text size |
 | **click a word** | jump there |
-| **← / →** | nudge one word |
+| **← / →** | move one word back or forward |
+| **+** | new tab (up to 5) |
+| **⌘1 – ⌘5** | switch tabs |
+| **right-click a tab** | delete it |
 
-## Build
+## Install
 
-Needs macOS 14+ and Xcode (or the Command Line Tools).
+Pulsar is built from source. You need macOS 14 or later and Xcode (or the
+Command Line Tools).
 
 ```bash
-./build.sh          # builds Pulsar.app in this folder
+git clone https://github.com/carlostarrats/pulsar.git
+cd pulsar
+./build.sh
 open Pulsar.app
 ```
 
-The first time you press start, macOS asks for Microphone and Speech
-Recognition access. `build.sh` signs with your Apple Development certificate
-if you have one, so macOS remembers that permission across rebuilds; without
-one it falls back to ad-hoc signing, which may ask again after a rebuild.
+Drag `Pulsar.app` into Applications to keep it. The first time you press
+start, macOS asks for Microphone and Speech Recognition access.
 
-```bash
-./test.sh                     # checks the speech tracker against simulated speech
-swift icon/make-icon.swift    # regenerates the icon
-```
+`build.sh` signs the app with your Apple Development certificate if you have
+one, so macOS remembers that permission across rebuilds. Without one it uses
+ad-hoc signing, which may ask again after each rebuild.
 
 ## How tracking works
 
-Every time the recognizer updates, Pulsar takes the last ten words it heard
-and aligns them against the next stretch of the script, like a fuzzy diff
-(`Tracking.swift`). Extra spoken words cost little, skipped script words cost
-a bit more, and moving further ahead needs more matching words — so one
-common word can't send the highlight leaping, and ad-libs don't derail it.
-The highlight then glides to the new spot a word at a time.
+Each time the recognizer updates, Pulsar takes the last ten words it heard and
+aligns them against the next stretch of your text, like a fuzzy diff
+([`Tracking.swift`](Tracking.swift)). Extra spoken words cost a little, skipped
+words cost a bit more, and jumping further ahead needs more matching words, so
+one common word can't send the highlight leaping. The highlight then glides to
+the new spot a word at a time.
+
+## Development
+
+```bash
+./test.sh                     # checks the tracker against simulated speech
+swift icon/make-icon.swift    # regenerates the app icon
+```
 
 ## License
 

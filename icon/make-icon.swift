@@ -1,54 +1,77 @@
-// Draws the app icon: three overlapping waves on black, each lit at its
-// crest and fading into the dark below, brighter toward the front.
+// Draws the app icon: three strands twisting around a centre line like a
+// helix, flat at the edges and swelling unevenly in the middle like a phrase
+// of speech. Each strand has its own flat tone; where they cross, the nearer
+// strand passes over the other with a small dark gap.
 // Run: swift icon/make-icon.swift  (writes icon/AppIcon.icns and icon/icon.png)
 
 import AppKit
 
-struct Peak { let c: Double; let w: Double; let h: Double }   // centre, width (0–1 across), height
-struct Wave { let base: CGFloat; let peaks: [Peak] }
+let strands = 3
+let cycles = 3.0                       // twists across the icon
+let amplitude: CGFloat = 250           // tallest swell, at 1024px
+let lineWidth: CGFloat = 36
+let tones: [CGFloat] = [0.97, 0.93, 0.68]   // one flat shade per strand
+let background = CGColor(gray: 0.05, alpha: 1)
 
-// Back to front.
-let waves: [Wave] = [
-    Wave(base: 590, peaks: [Peak(c: 0.30, w: 0.112, h: 154), Peak(c: 0.62, w: 0.104, h: 112), Peak(c: 0.85, w: 0.08, h: 56)]),
-    Wave(base: 420, peaks: [Peak(c: 0.20, w: 0.088, h: 70), Peak(c: 0.50, w: 0.112, h: 196), Peak(c: 0.76, w: 0.096, h: 98)]),
-    Wave(base: 250, peaks: [Peak(c: 0.36, w: 0.128, h: 182), Peak(c: 0.66, w: 0.096, h: 126)]),
-]
-
-func curve(_ w: Wave, _ left: CGFloat, _ right: CGFloat) -> [CGPoint] {
-    stride(from: left, through: right, by: 2).map { x in
-        let t = Double((x - left) / (right - left))
-        let y = w.peaks.reduce(0.0) { $0 + $1.h * exp(-pow((t - $1.c) / $1.w, 2)) }
-        return CGPoint(x: x, y: w.base + CGFloat(y))
-    }
+/// How big the twist is across the icon (0…1): a big swell, then a smaller one.
+func envelope(_ t: Double) -> Double {
+    0.95 * exp(-pow((t - 0.42) / 0.16, 2)) + 0.55 * exp(-pow((t - 0.72) / 0.10, 2))
 }
 
 func draw(_ ctx: CGContext) {
-    let gray = CGColorSpaceCreateDeviceGray()
     let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
     ctx.addPath(CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil))
     ctx.clip()
-    let bg = CGGradient(colorsSpace: gray, colors: [CGColor(gray: 0.06, alpha: 1), CGColor(gray: 0.02, alpha: 1)] as CFArray,
-                        locations: [0, 1])!
-    ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: 924), end: CGPoint(x: 0, y: 100), options: [])
+    ctx.setFillColor(background); ctx.fill(tile)
 
-    for (k, w) in waves.enumerated() {
-        let t = CGFloat(k) / CGFloat(waves.count - 1)
-        let crest = 0.3 + (0.92 - 0.3) * t
-        let pts = curve(w, 100, 924)
-        let area = CGMutablePath()
-        area.move(to: CGPoint(x: 100, y: 0))
-        pts.forEach { area.addLine(to: $0) }
-        area.addLine(to: CGPoint(x: 924, y: 0))
-        area.closeSubpath()
-        ctx.saveGState()
-        ctx.addPath(area); ctx.clip()
-        let top = w.base + CGFloat(w.peaks.map(\.h).max() ?? 0)
-        let fade = CGGradient(colorsSpace: gray, colors: [CGColor(gray: crest, alpha: 1), CGColor(gray: 0.03, alpha: 1)] as CFArray,
-                              locations: [0, 1])!
-        ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: w.base - 200),
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        ctx.restoreGState()
+    // Each strand is drawn once as an unbroken line. Then the stretches on
+    // the near side of the twist (cos of the phase ≥ 0) are drawn again on
+    // top with a dark gap around them. Any two strands cross with one near
+    // and one far, so this gives clean over/under crossings, and every join
+    // sits on the strand's own unbroken line, so there are no seams.
+    var full: [[CGPoint]] = []
+    var near: [(pts: [CGPoint], strand: Int)] = []
+    for s in 0..<strands {
+        let offset = Double(s) * 2 * .pi / Double(strands)
+        var line: [CGPoint] = [], run: [CGPoint] = []
+        for t in stride(from: 0.0, through: 1.0, by: 0.0005) {
+            let e = envelope(t)
+            let phase = 2 * .pi * cycles * t + offset
+            let p = CGPoint(x: 100 + CGFloat(t) * 824, y: 512 + amplitude * CGFloat(e * sin(phase)))
+            line.append(p)
+            if cos(phase) >= 0 && e > 0.04 { run.append(p) }
+            else if !run.isEmpty { near.append((run, s)); run = [] }
+        }
+        if !run.isEmpty { near.append((run, s)) }
+        full.append(line)
     }
+
+    func path(_ pts: ArraySlice<CGPoint>) -> CGPath { let p = CGMutablePath(); p.addLines(between: Array(pts)); return p }
+    ctx.setLineJoin(.round); ctx.setLineCap(.butt)
+    for (s, line) in full.enumerated().reversed() {
+        ctx.addPath(path(line[...])); ctx.setStrokeColor(CGColor(gray: tones[s], alpha: 1))
+        ctx.setLineWidth(lineWidth); ctx.strokePath()
+    }
+    for (pts, s) in near {
+        // The dark gap stops short of the run's ends, where the strand turns
+        // back and isn't crossing anything, so it doesn't notch its own curve.
+        var gap = pts[...], cut: CGFloat = 0
+        while gap.count > 2, cut < lineWidth { cut += hypot(gap[gap.startIndex + 1].x - gap.first!.x, gap[gap.startIndex + 1].y - gap.first!.y); gap = gap.dropFirst() }
+        cut = 0
+        while gap.count > 2, cut < lineWidth { cut += hypot(gap[gap.endIndex - 2].x - gap.last!.x, gap[gap.endIndex - 2].y - gap.last!.y); gap = gap.dropLast() }
+        if gap.count > 2 {
+            ctx.addPath(path(gap)); ctx.setStrokeColor(background); ctx.setLineWidth(lineWidth + 24); ctx.strokePath()
+        }
+        ctx.addPath(path(pts[...])); ctx.setStrokeColor(CGColor(gray: tones[s], alpha: 1))
+        ctx.setLineWidth(lineWidth); ctx.strokePath()
+    }
+    // Where the twist is too small to see, the strands lie on top of each
+    // other; finish those stretches as one plain line in the first tone.
+    let quiet = stride(from: 0.0, through: 1.0, by: 0.0005).filter { envelope($0) >= 0.02 }
+    let ends = CGMutablePath()
+    ends.move(to: CGPoint(x: 60, y: 512)); ends.addLine(to: CGPoint(x: 100 + CGFloat(quiet.first!) * 824, y: 512))
+    ends.move(to: CGPoint(x: 100 + CGFloat(quiet.last!) * 824, y: 512)); ends.addLine(to: CGPoint(x: 964, y: 512))
+    ctx.addPath(ends); ctx.setStrokeColor(CGColor(gray: tones[0], alpha: 1)); ctx.setLineWidth(lineWidth); ctx.strokePath()
 }
 
 func bitmap(_ px: Int) -> NSBitmapImageRep {
@@ -57,10 +80,19 @@ func bitmap(_ px: Int) -> NSBitmapImageRep {
 }
 
 let here = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+// Draw at 4× and scale down, for clean edges where strands meet.
+let big = bitmap(4096)
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: big)
+NSGraphicsContext.current!.cgContext.scaleBy(x: 4, y: 4)
+draw(NSGraphicsContext.current!.cgContext)
+NSGraphicsContext.restoreGraphicsState()
+let bigImage = NSImage(size: NSSize(width: 4096, height: 4096)); bigImage.addRepresentation(big)
 let master = bitmap(1024)
 NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: master)
-draw(NSGraphicsContext.current!.cgContext)
+NSGraphicsContext.current!.imageInterpolation = .high
+bigImage.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
 NSGraphicsContext.restoreGraphicsState()
 try! master.representation(using: .png, properties: [:])!.write(to: here.appendingPathComponent("icon.png"))
 

@@ -64,6 +64,11 @@ final class Pulsar: NSObject, NSWindowDelegate {
     var stepTimer: Timer?
     var lastLineY: CGFloat = -1
     var editing = false
+    /// Line mode: ↑/↓ step through the script a line at a time and the mic
+    /// stays off. Voice mode: Pulsar follows your speech word by word.
+    var lineMode = UserDefaults.standard.bool(forKey: "lineMode")
+    var lines: [ClosedRange<Int>] = []   // token indexes of each non-empty line
+    var modeButton: NSButton!
     var fontSize: CGFloat = {
         let v = UserDefaults.standard.double(forKey: "fontSize")
         return v > 0 ? CGFloat(v) : 26
@@ -112,6 +117,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
         listenButton = makeButton("▶ start", #selector(toggleListen))
         editButton = makeButton("edit", #selector(toggleEdit))
         let recenter = makeButton("◎ recenter", #selector(recenter))
+        modeButton = makeButton("", #selector(toggleMode))
         let smaller = makeButton("A−", #selector(smallerText))
         let bigger = makeButton("A+", #selector(biggerText))
         statusLabel = NSTextField(labelWithString: "")
@@ -120,7 +126,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let bar = NSStackView(views: [listenButton, editButton, recenter, smaller, bigger, statusLabel])
+        let bar = NSStackView(views: [listenButton, modeButton, editButton, recenter, smaller, bigger, statusLabel])
         bar.orientation = .horizontal
         bar.spacing = 14
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -183,6 +189,14 @@ final class Pulsar: NSObject, NSWindowDelegate {
                 self.selectTab(n - 1); return nil
             }
             guard !self.editing else { return e }
+            if self.lineMode {
+                switch e.keyCode {
+                case 125: self.stepLine(+1); return nil              // ↓
+                case 126: self.stepLine(-1); return nil              // ↑
+                case 49, 123, 124: return nil                        // space ← → do nothing here
+                default: return e
+                }
+            }
             switch e.keyCode {
             case 49: self.toggleListen(); return nil                 // space
             case 124, 125: self.jump(to: self.pos + 1); return nil   // → ↓
@@ -215,6 +229,15 @@ final class Pulsar: NSObject, NSWindowDelegate {
         setTitle(editButton, editing ? "done" : "edit")
         setTitle(listenButton, listening ? "■ stop" : "▶ start")
         listenButton.isEnabled = !editing
+        listenButton.isHidden = lineMode
+        setTitle(modeButton, lineMode ? "☰ lines" : "◉ voice")
+        modeButton.toolTip = lineMode ? "Line mode: ↑/↓ step through lines. Click for voice mode."
+                                      : "Voice mode: follows your speech. Click for line mode."
+    }
+
+    var hint: String {
+        lineMode ? "↑/↓ = next/previous line · click a line to jump"
+                 : "space = start/stop · ←/→ nudge · click a word to jump"
     }
 
     // MARK: Tabs
@@ -334,6 +357,21 @@ final class Pulsar: NSObject, NSWindowDelegate {
             let n = normalize(s.substring(with: m.range))
             return n.isEmpty ? nil : Token(range: m.range, norm: n)
         }
+        // Group words into the lines they sit on (a line break between two
+        // words starts a new line; blank lines are skipped).
+        lines = []
+        var start = 0
+        for i in tokens.indices.dropFirst() {
+            let gap = NSRange(location: NSMaxRange(tokens[i - 1].range),
+                              length: tokens[i].range.location - NSMaxRange(tokens[i - 1].range))
+            if s.substring(with: gap).contains("\n") { lines.append(start...(i - 1)); start = i }
+        }
+        if !tokens.isEmpty { lines.append(start...(tokens.count - 1)) }
+    }
+
+    /// The line holding word `i`; `lines.count` once you're past the end.
+    func lineIndex(of i: Int) -> Int {
+        lines.firstIndex { $0.contains(i) } ?? lines.count
     }
 
     var contextWords: [String] {
@@ -384,7 +422,12 @@ final class Pulsar: NSObject, NSWindowDelegate {
                                  range: NSRange(location: 0, length: NSMaxRange(tokens[pos - 1].range)))
         }
         if pos < tokens.count {
-            storage.addAttribute(.backgroundColor, value: currentBG, range: tokens[pos].range)
+            var current = tokens[pos].range
+            if lineMode, case let li = lineIndex(of: pos), li < lines.count {
+                let first = tokens[lines[li].lowerBound].range, last = tokens[lines[li].upperBound].range
+                current = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+            }
+            storage.addAttribute(.backgroundColor, value: currentBG, range: current)
         }
         storage.endEditing()
     }
@@ -447,6 +490,13 @@ final class Pulsar: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Line mode: move the highlight to the next or previous line.
+    func stepLine(_ d: Int) {
+        guard !lines.isEmpty else { return }
+        let next = min(max(lineIndex(of: pos) + d, 0), lines.count)
+        jump(to: next < lines.count ? lines[next].lowerBound : tokens.count)
+    }
+
     func jump(to i: Int) {
         guard !editing else { return }
         stepTimer?.invalidate(); stepTimer = nil
@@ -478,12 +528,26 @@ final class Pulsar: NSObject, NSWindowDelegate {
             textView.isSelectable = false
             clickRecognizer.isEnabled = true
             showScript(at: 0)
-            setStatus("space = start/stop · ←/→ nudge · click a word to jump")
+            setStatus(hint)
         }
         updateButtons()
     }
 
     @objc func toggleEdit() { setEditing(!editing) }
+
+    @objc func toggleMode() {
+        stopListening()
+        stepTimer?.invalidate(); stepTimer = nil
+        lineMode.toggle()
+        UserDefaults.standard.set(lineMode, forKey: "lineMode")
+        // Line mode starts at the beginning of the line you were on.
+        if lineMode, !editing, case let li = lineIndex(of: pos), li < lines.count { pos = lines[li].lowerBound }
+        targetPos = pos
+        render()
+        scrollToCurrent(animated: true, force: true)
+        updateButtons()
+        if !editing { setStatus(hint) }
+    }
     @objc func toggleListen() { listening ? stopListening(status: "paused") : startListening() }
     @objc func recenter() { if !editing { scrollToCurrent(animated: true, force: true) } }
     @objc func smallerText() { changeFont(-2) }
@@ -501,7 +565,8 @@ final class Pulsar: NSObject, NSWindowDelegate {
     @objc func clicked(_ g: NSClickGestureRecognizer) {
         guard !editing else { return }
         let idx = textView.characterIndexForInsertion(at: g.location(in: textView))
-        if let t = tokens.firstIndex(where: { NSMaxRange($0.range) > idx }) { jump(to: t) }
+        guard let t = tokens.firstIndex(where: { NSMaxRange($0.range) > idx }) else { return }
+        jump(to: lineMode ? lines[lineIndex(of: t)].lowerBound : t)
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -540,7 +605,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
     }
 
     func startListening() {
-        guard !listening, !editing else { return }
+        guard !listening, !editing, !lineMode else { return }
         if targetPos >= tokens.count { jump(to: 0) }
         ensureAccess { problem in
             if let problem { self.setStatus(problem); return }

@@ -35,6 +35,9 @@ keep your ideas in order, not a script you have to read word for word.
 - **Private and silent.** Speech is recognized on your Mac whenever macOS
   supports on-device recognition for your language (English does on current
   Macs), so nothing leaves your computer. Pulsar never makes a sound.
+- **Or step through it yourself.** Switch to line mode and ↑/↓ move the
+  highlight a line at a time. The mic is off in this mode, so it only moves
+  when you do.
 - **Up to five scripts**, as numbered tabs down the left side, so you can keep
   one per conversation.
 
@@ -42,12 +45,14 @@ keep your ideas in order, not a script you have to read word for word.
 
 | | |
 |---|---|
-| **▶ start** or **space** | start or stop listening |
+| **◉ voice / ☰ lines** | switch between following your voice and stepping by line |
+| **▶ start** or **space** | start or stop listening (voice mode) |
 | **edit** / **done** | paste in or change the text |
 | **◎ recenter** | scroll back to where you are |
 | **A− / A+** | text size |
-| **click a word** | jump there |
-| **← / →** | move one word back or forward |
+| **click a word** | jump there (in line mode, to its line) |
+| **← / →** | move one word back or forward (voice mode) |
+| **↑ / ↓** | move one line back or forward (line mode) |
 | **+** | new tab (up to 5) |
 | **⌘1 – ⌘5** | switch tabs |
 | **right-click a tab** | delete it |

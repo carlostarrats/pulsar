@@ -35,27 +35,32 @@ keep your ideas in order, not a script you have to read word for word.
 - **Private and silent.** Speech is recognized on your Mac whenever macOS
   supports on-device recognition for your language (English does on current
   Macs), so nothing leaves your computer. Pulsar never makes a sound.
-- **Or step through it yourself.** Switch to line mode and ↑/↓ move the
-  highlight a line at a time. The mic is off in this mode, so it only moves
+- **Or step through it yourself.** Choose *Step through lines* in the ⚙ menu
+  and ↑/↓ move the highlight a line at a time. The mic is off in this mode, so it only moves
   when you do.
-- **Up to five scripts**, as numbered tabs down the left side, so you can keep
+- **Up to five scripts**, as numbered tabs in the top bar, so you can keep
   one per conversation.
+- **One thin bar.** Everything sits in a single row above the text: what
+  Pulsar is doing, your tabs, and start / edit / ⚙ settings. Keep the window
+  just a few lines tall.
 
 ## Controls
 
 | | |
 |---|---|
-| **◉ voice / ☰ lines** | switch between following your voice and stepping by line |
 | **▶ start** or **space** | start or stop listening (voice mode) |
-| **edit** / **done** | paste in or change the text |
-| **◎ recenter** | scroll back to where you are |
-| **A− / A+** | text size |
-| **click a word** | jump there (in line mode, to its line) |
+| **edit** / **done** or **⌘E** | paste in or change the text |
+| **⚙** | mode (follow my voice / step through lines), text size, and more |
 | **← / →** | move one word back or forward (voice mode) |
 | **↑ / ↓** | move one line back or forward (line mode) |
+| **click a word** | jump there (in line mode, to its line) |
+| **◎ back to current line** or **⌘L** | appears when you've scrolled away; takes you back |
+| **⌘= / ⌘−** | text size |
+| **1 – 5**, **⌘1 – ⌘5** | switch tabs |
 | **+** | new tab (up to 5) |
-| **⌘1 – ⌘5** | switch tabs |
 | **right-click a tab** | delete it |
+
+The ⚙ options are also in the menu bar under **View**.
 
 ## Install
 

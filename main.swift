@@ -42,7 +42,7 @@ final class PadTextView: NSTextView {
 
 // MARK: - Pulsar window
 
-final class Pulsar: NSObject, NSWindowDelegate {
+final class Pulsar: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var window: NSWindow!
     var scrollView: NSScrollView!
     var textView: PadTextView!
@@ -68,7 +68,8 @@ final class Pulsar: NSObject, NSWindowDelegate {
     /// stays off. Voice mode: Pulsar follows your speech word by word.
     var lineMode = UserDefaults.standard.bool(forKey: "lineMode")
     var lines: [ClosedRange<Int>] = []   // token indexes of each non-empty line
-    var modeButton: NSButton!
+    var settingsButton: NSButton!
+    var backButton: NSButton!
     var fontSize: CGFloat = {
         let v = UserDefaults.standard.double(forKey: "fontSize")
         return v > 0 ? CGFloat(v) : 26
@@ -114,27 +115,33 @@ final class Pulsar: NSObject, NSWindowDelegate {
         content.wantsLayer = true
         content.layer?.backgroundColor = NSColor.black.cgColor
 
-        listenButton = makeButton("▶ start", #selector(toggleListen))
-        editButton = makeButton("edit", #selector(toggleEdit))
-        let recenter = makeButton("◎ recenter", #selector(recenter))
-        modeButton = makeButton("", #selector(toggleMode))
-        let smaller = makeButton("A−", #selector(smallerText))
-        let bigger = makeButton("A+", #selector(biggerText))
+        // Top bar: what's happening on the left, the two things you press on the right.
+        listenButton = makeButton("start", #selector(toggleListen)); pill(listenButton)
+        editButton = makeButton("edit", #selector(toggleEdit)); pill(editButton)
         statusLabel = NSTextField(labelWithString: "")
         statusLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         statusLabel.textColor = NSColor(white: 0.5, alpha: 1)
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let bar = NSStackView(views: [listenButton, modeButton, editButton, recenter, smaller, bigger, statusLabel])
-        bar.orientation = .horizontal
-        bar.spacing = 14
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(bar)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(statusLabel)
+        // Settings sits with the other buttons on the right.
+        settingsButton = makeButton("⚙", #selector(showSettings))
+        setTitle(settingsButton, "⚙", color: NSColor(white: 0.75, alpha: 1), size: 21)
+        settingsButton.toolTip = "Settings"
+        settingsButton.translatesAutoresizingMaskIntoConstraints = false
+        settingsButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        settingsButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        let actions = NSStackView(views: [listenButton, editButton, settingsButton])
+        actions.orientation = .horizontal
+        actions.spacing = 8
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(actions)
 
         tabColumn = NSStackView()
-        tabColumn.orientation = .vertical
-        tabColumn.alignment = .centerX
+        tabColumn.orientation = .horizontal   // tabs live in the top bar, after the window buttons
+        tabColumn.alignment = .centerY
         tabColumn.spacing = 4
         tabColumn.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(tabColumn)
@@ -162,16 +169,29 @@ final class Pulsar: NSObject, NSWindowDelegate {
         clickRecognizer = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
         textView.addGestureRecognizer(clickRecognizer)
 
+        // Shown only when you've scrolled away from where you are.
+        backButton = makeButton("◎ back to current line", #selector(recenter)); pill(backButton)
+        backButton.isHidden = true
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(backButton)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView, queue: .main) { [weak self] _ in
+            self?.updateBackButton()
+        }
+
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
-            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 80),
-            bar.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
-            bar.heightAnchor.constraint(equalToConstant: 18),
-            tabColumn.topAnchor.constraint(equalTo: content.topAnchor, constant: 36),
-            tabColumn.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
-            tabColumn.widthAnchor.constraint(equalToConstant: 24),
+            actions.topAnchor.constraint(equalTo: content.topAnchor, constant: 5),
+            actions.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            tabColumn.centerYAnchor.constraint(equalTo: actions.centerYAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: actions.centerYAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 82),
+            tabColumn.leadingAnchor.constraint(equalTo: statusLabel.trailingAnchor, constant: 40),
+            tabColumn.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -12),
+            backButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            backButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
             scrollView.topAnchor.constraint(equalTo: content.topAnchor, constant: 30),
-            scrollView.leadingAnchor.constraint(equalTo: tabColumn.trailingAnchor, constant: 2),
+            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
             scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
@@ -216,28 +236,100 @@ final class Pulsar: NSObject, NSWindowDelegate {
         return b
     }
 
-    func setTitle(_ b: NSButton, _ title: String, color: NSColor = NSColor(white: 0.62, alpha: 1)) {
+    func setTitle(_ b: NSButton, _ title: String, color: NSColor = NSColor(white: 0.62, alpha: 1), size: CGFloat = 11) {
         b.attributedTitle = NSAttributedString(string: title, attributes: [
             .foregroundColor: color,
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium),
         ])
+    }
+
+    /// A clearly pressable button: light text on a soft rounded background.
+    func pill(_ b: NSButton) {
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 5
+        b.layer?.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: 20).isActive = true
+    }
+
+    /// Pill titles: brighter text, centered, with equal room on both sides.
+    /// The width comes from the text itself so the padding is always even.
+    func setPillTitle(_ b: NSButton, _ title: String) {
+        let para = NSMutableParagraphStyle(); para.alignment = .center
+        let t = NSAttributedString(string: title, attributes: [
+            .foregroundColor: NSColor(white: 0.9, alpha: 1),
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+            .paragraphStyle: para,
+        ])
+        b.attributedTitle = t
+        b.imagePosition = .noImage
+        b.constraints.filter { $0.identifier == "pillWidth" }.forEach { $0.isActive = false }
+        let w = b.widthAnchor.constraint(equalToConstant: ceil(t.size().width) + 20)
+        w.identifier = "pillWidth"; w.isActive = true
     }
 
     func setStatus(_ s: String) { statusLabel.stringValue = s }
 
     func updateButtons() {
-        setTitle(editButton, editing ? "done" : "edit")
-        setTitle(listenButton, listening ? "■ stop" : "▶ start")
-        listenButton.isEnabled = !editing
-        listenButton.isHidden = lineMode
-        setTitle(modeButton, lineMode ? "☰ lines" : "◉ voice")
-        modeButton.toolTip = lineMode ? "Line mode: ↑/↓ step through lines. Click for voice mode."
-                                      : "Voice mode: follows your speech. Click for line mode."
+        setPillTitle(editButton, editing ? "done" : "edit")
+        setPillTitle(listenButton, listening ? "■ stop" : "▶ start")
+        listenButton.isHidden = lineMode || editing
+        editButton.toolTip = editing ? "Save the text (⌘E)" : "Change the text (⌘E)"
+        listenButton.toolTip = "Follow your voice (space)"
     }
 
+    /// What the status line says when nothing else is going on.
     var hint: String {
-        lineMode ? "↑/↓ = next/previous line · click a line to jump"
-                 : "space = start/stop · ←/→ nudge · click a word to jump"
+        if editing { return "editing · paste or type your notes" }
+        return lineMode ? "lines · ↑ ↓ to move" : "voice · space to start"
+    }
+
+    func updateBackButton() {
+        guard backButton != nil else { return }
+        guard !editing, !tokens.isEmpty, let lm = textView.layoutManager, let tc = textView.textContainer else {
+            backButton.isHidden = true; return
+        }
+        let idx = min(pos, tokens.count - 1)
+        var rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: tokens[idx].range,
+                                                               actualCharacterRange: nil), in: tc)
+        rect = rect.offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y)
+        backButton.isHidden = scrollView.documentVisibleRect.insetBy(dx: 0, dy: 4).intersects(rect)
+    }
+
+    // MARK: Settings
+
+    func settingsItems() -> [NSMenuItem] {
+        func item(_ t: String, _ a: Selector, _ k: String = "") -> NSMenuItem {
+            let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.target = self; return i
+        }
+        let mode = NSMenuItem(title: "Mode", action: nil, keyEquivalent: ""); mode.isEnabled = false
+        return [mode,
+                item("Follow my voice", #selector(useVoiceMode)),
+                item("Step through lines (↑ ↓)", #selector(useLineMode)),
+                .separator(),
+                item("Larger text", #selector(biggerText), "="),
+                item("Smaller text", #selector(smallerText), "-"),
+                .separator(),
+                item("Edit text", #selector(toggleEdit), "e"),
+                item("Back to current line", #selector(recenter), "l")]
+    }
+
+    @objc func showSettings() {
+        let menu = NSMenu()
+        settingsItems().forEach(menu.addItem)
+        let y = settingsButton.isFlipped ? settingsButton.bounds.maxY + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: settingsButton)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(useVoiceMode): item.state = lineMode ? .off : .on
+        case #selector(useLineMode): item.state = lineMode ? .on : .off
+        case #selector(toggleEdit): item.title = editing ? "Done editing" : "Edit text"
+        case #selector(recenter): return !editing
+        default: break
+        }
+        return true
     }
 
     // MARK: Tabs
@@ -285,10 +377,12 @@ final class Pulsar: NSObject, NSWindowDelegate {
         }
         if scripts.count < maxTabs {
             let plus = makeButton("+", #selector(addTab))
+            setTitle(plus, "+", color: NSColor(white: 0.62, alpha: 1), size: 18)
             plus.toolTip = "New tab"
             plus.translatesAutoresizingMaskIntoConstraints = false
             plus.widthAnchor.constraint(equalToConstant: 22).isActive = true
             plus.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            if let last = tabColumn.arrangedSubviews.last { tabColumn.setCustomSpacing(8, after: last) }
             tabColumn.addArrangedSubview(plus)
         }
     }
@@ -430,6 +524,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
             storage.addAttribute(.backgroundColor, value: currentBG, range: current)
         }
         storage.endEditing()
+        updateBackButton()
     }
 
     func updatePad() {
@@ -504,6 +599,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
         targetPos = pos
         render()
         scrollToCurrent(animated: true)
+        updateBackButton()
     }
 
     // MARK: Actions
@@ -518,7 +614,9 @@ final class Pulsar: NSObject, NSWindowDelegate {
             clickRecognizer.isEnabled = false
             applyBase()
             window.makeFirstResponder(textView)
-            setStatus("paste your script, then press done")
+            backButton.isHidden = true
+            updateButtons()
+            setStatus(hint)
         } else {
             editing = false
             stashCurrent()
@@ -528,6 +626,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
             textView.isSelectable = false
             clickRecognizer.isEnabled = true
             showScript(at: 0)
+            updateButtons()
             setStatus(hint)
         }
         updateButtons()
@@ -535,10 +634,14 @@ final class Pulsar: NSObject, NSWindowDelegate {
 
     @objc func toggleEdit() { setEditing(!editing) }
 
-    @objc func toggleMode() {
+    @objc func useVoiceMode() { setMode(line: false) }
+    @objc func useLineMode() { setMode(line: true) }
+
+    func setMode(line: Bool) {
+        guard line != lineMode else { return }
         stopListening()
         stepTimer?.invalidate(); stepTimer = nil
-        lineMode.toggle()
+        lineMode = line
         UserDefaults.standard.set(lineMode, forKey: "lineMode")
         // Line mode starts at the beginning of the line you were on.
         if lineMode, !editing, case let li = lineIndex(of: pos), li < lines.count { pos = lines[li].lowerBound }
@@ -548,7 +651,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
         updateButtons()
         if !editing { setStatus(hint) }
     }
-    @objc func toggleListen() { listening ? stopListening(status: "paused") : startListening() }
+    @objc func toggleListen() { listening ? stopListening(status: "voice · paused · space to resume") : startListening() }
     @objc func recenter() { if !editing { scrollToCurrent(animated: true, force: true) } }
     @objc func smallerText() { changeFont(-2) }
     @objc func biggerText() { changeFont(2) }
@@ -702,7 +805,7 @@ final class Pulsar: NSObject, NSWindowDelegate {
         try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
         audioEngine = AVAudioEngine()
         updateButtons()
-        setStatus(status)
+        setStatus(status.isEmpty ? hint : status)
     }
 
     func handle(_ transcript: String) {
@@ -744,6 +847,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
+
+        let viewItem = NSMenuItem(); main.addItem(viewItem)
+        let view = NSMenu(title: "View")
+        prompter.settingsItems().forEach(view.addItem)
+        viewItem.submenu = view
         NSApp.mainMenu = main
 
         prompter.build()

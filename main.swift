@@ -653,8 +653,16 @@ final class Pulsar: NSObject, NSWindowDelegate {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let prompter = Pulsar()
+    var quitSignal: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // install.sh quits a running Pulsar before replacing it; treat that
+        // like ⌘Q so text being edited is saved.
+        signal(SIGTERM, SIG_IGN)
+        quitSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        quitSignal?.setEventHandler { NSApp.terminate(nil) }
+        quitSignal?.resume()
+
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()

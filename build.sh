@@ -1,9 +1,10 @@
 #!/bin/zsh
-# Builds Pulsar.app next to this script.
+# Builds dist/Pulsar.app. To build and install into Applications, run ./install.sh.
 set -e
 cd "$(dirname "$0")"
-APP=Pulsar.app
+APP=dist/Pulsar.app
 rm -rf "$APP"
+mkdir -p dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp icon/AppIcon.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'

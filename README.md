@@ -60,16 +60,19 @@ Command Line Tools).
 ```bash
 git clone https://github.com/carlostarrats/pulsar.git
 cd pulsar
-./build.sh
-open Pulsar.app
+./install.sh
 ```
 
-Drag `Pulsar.app` into Applications to keep it. The first time you press
-start, macOS asks for Microphone and Speech Recognition access.
+`install.sh` builds Pulsar, puts it in your Applications folder (replacing
+any older copy), and opens it. Run it again any time to update; your scripts
+and settings are kept. To keep Pulsar in the Dock, right-click its icon and
+choose **Options → Keep in Dock**.
 
-`build.sh` signs the app with your Apple Development certificate if you have
-one, so macOS remembers that permission across rebuilds. Without one it uses
-ad-hoc signing, which may ask again after each rebuild.
+The first time you press start, macOS asks for Microphone and Speech
+Recognition access. The build is signed with your Apple Development
+certificate if you have one, so macOS remembers that permission across
+updates. Without one it uses ad-hoc signing, which may ask again after an
+update.
 
 ## How tracking works
 
@@ -83,6 +86,7 @@ the new spot a word at a time.
 ## Development
 
 ```bash
+./build.sh                    # builds dist/Pulsar.app without installing
 ./test.sh                     # checks the tracker against simulated speech
 swift icon/make-icon.swift    # regenerates the app icon
 ```

@@ -1,0 +1,692 @@
+// Pulsar — a tiny voice-following teleprompter for macOS.
+// Paste a script, press start, talk. Words dim as you say them and the
+// text scrolls up on its own. Speech is recognized on-device; no sound.
+
+import Cocoa
+import Speech
+import AVFoundation
+
+let sampleScript = """
+This is Pulsar.
+Press edit, paste in what you want to say,
+then press done.
+
+Press start, or the space bar,
+and just talk.
+The words dim as you say them
+and the text moves up on its own.
+
+Say it your own way.
+Extra words and small changes are fine,
+it will catch up when you get back to the script.
+
+Click any word to jump there.
+The arrow keys move one word at a time.
+"""
+
+let maxTabs = 5
+
+// MARK: - Text view that leaves room to scroll the last line up
+
+final class PadTextView: NSTextView {
+    var bottomPad: CGFloat = 0
+    override func setFrameSize(_ newSize: NSSize) {
+        var s = newSize
+        if let lm = layoutManager, let tc = textContainer {
+            let used = lm.usedRect(for: tc).height + textContainerInset.height * 2
+            s.height = max(enclosingScrollView?.contentSize.height ?? 0, used + bottomPad)
+        }
+        super.setFrameSize(s)
+    }
+}
+
+// MARK: - Pulsar window
+
+final class Pulsar: NSObject, NSWindowDelegate {
+    var window: NSWindow!
+    var scrollView: NSScrollView!
+    var textView: PadTextView!
+    var editButton: NSButton!
+    var listenButton: NSButton!
+    var statusLabel: NSTextField!
+    var tabColumn: NSStackView!
+    var clickRecognizer: NSClickGestureRecognizer!
+
+    // Tabs
+    var scripts: [String] = []
+    var positions: [Int] = []
+    var current = 0
+
+    // Tracking
+    var tokens: [Token] = []
+    var pos = 0          // word shown as "next" on screen
+    var targetPos = 0    // word the speech has reached; pos glides toward it
+    var stepTimer: Timer?
+    var lastLineY: CGFloat = -1
+    var editing = false
+    var fontSize: CGFloat = {
+        let v = UserDefaults.standard.double(forKey: "fontSize")
+        return v > 0 ? CGFloat(v) : 26
+    }()
+
+    let upcoming = NSColor(white: 0.96, alpha: 1)
+    let spoken = NSColor(white: 0.34, alpha: 1)
+    let currentBG = NSColor(white: 0.24, alpha: 1)
+
+    // Speech
+    let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    var audioEngine = AVAudioEngine()
+    var task: SFSpeechRecognitionTask?
+    var listening = false
+    var generation = 0
+    var carry: [String] = []      // words heard before the recognizer restarted
+    var lastHeard: [String] = []
+    private let lock = NSLock()
+    private var _request: SFSpeechAudioBufferRecognitionRequest?
+    var request: SFSpeechAudioBufferRecognitionRequest? {
+        get { lock.lock(); defer { lock.unlock() }; return _request }
+        set { lock.lock(); _request = newValue; lock.unlock() }
+    }
+
+    func build() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 220),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "Pulsar"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = .black
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.minSize = NSSize(width: 280, height: 90)
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("PulsarWindow")
+
+        let content = window.contentView!
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.black.cgColor
+
+        listenButton = makeButton("▶ start", #selector(toggleListen))
+        editButton = makeButton("edit", #selector(toggleEdit))
+        let recenter = makeButton("◎ recenter", #selector(recenter))
+        let smaller = makeButton("A−", #selector(smallerText))
+        let bigger = makeButton("A+", #selector(biggerText))
+        statusLabel = NSTextField(labelWithString: "")
+        statusLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        statusLabel.textColor = NSColor(white: 0.5, alpha: 1)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let bar = NSStackView(views: [listenButton, editButton, recenter, smaller, bigger, statusLabel])
+        bar.orientation = .horizontal
+        bar.spacing = 14
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(bar)
+
+        tabColumn = NSStackView()
+        tabColumn.orientation = .vertical
+        tabColumn.alignment = .centerX
+        tabColumn.spacing = 4
+        tabColumn.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(tabColumn)
+
+        scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(scrollView)
+
+        textView = PadTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.insertionPointColor = .white
+        textView.textContainerInset = NSSize(width: 12, height: 8)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        scrollView.documentView = textView
+
+        clickRecognizer = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
+        textView.addGestureRecognizer(clickRecognizer)
+
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 80),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
+            bar.heightAnchor.constraint(equalToConstant: 18),
+            tabColumn.topAnchor.constraint(equalTo: content.topAnchor, constant: 36),
+            tabColumn.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+            tabColumn.widthAnchor.constraint(equalToConstant: 24),
+            scrollView.topAnchor.constraint(equalTo: content.topAnchor, constant: 30),
+            scrollView.leadingAnchor.constraint(equalTo: tabColumn.trailingAnchor, constant: 2),
+            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
+        loadScripts()
+        rebuildTabs()
+        textView.string = scripts[current]
+        setEditing(scripts[current].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, e.window == self.window else { return e }
+            // ⌘1…⌘5 switch tabs, even while editing.
+            if e.modifierFlags.contains(.command), let c = e.charactersIgnoringModifiers,
+               let n = Int(c), n >= 1, n <= self.scripts.count {
+                self.selectTab(n - 1); return nil
+            }
+            guard !self.editing else { return e }
+            switch e.keyCode {
+            case 49: self.toggleListen(); return nil                 // space
+            case 124, 125: self.jump(to: self.pos + 1); return nil   // → ↓
+            case 123, 126: self.jump(to: self.pos - 1); return nil   // ← ↑
+            default: return e
+            }
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { self.updatePad(); self.scrollToCurrent(animated: false, force: true) }
+    }
+
+    func makeButton(_ title: String, _ action: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.isBordered = false
+        setTitle(b, title)
+        return b
+    }
+
+    func setTitle(_ b: NSButton, _ title: String, color: NSColor = NSColor(white: 0.62, alpha: 1)) {
+        b.attributedTitle = NSAttributedString(string: title, attributes: [
+            .foregroundColor: color,
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+        ])
+    }
+
+    func setStatus(_ s: String) { statusLabel.stringValue = s }
+
+    func updateButtons() {
+        setTitle(editButton, editing ? "done" : "edit")
+        setTitle(listenButton, listening ? "■ stop" : "▶ start")
+        listenButton.isEnabled = !editing
+    }
+
+    // MARK: Tabs
+
+    func loadScripts() {
+        let d = UserDefaults.standard
+        if let saved = d.stringArray(forKey: "scripts"), !saved.isEmpty {
+            scripts = Array(saved.prefix(maxTabs))
+        } else {
+            scripts = [d.string(forKey: "script") ?? sampleScript]   // carries over the single-script version
+        }
+        positions = Array(repeating: 0, count: scripts.count)
+        current = min(max(d.integer(forKey: "currentTab"), 0), scripts.count - 1)
+    }
+
+    func saveScripts() {
+        UserDefaults.standard.set(scripts, forKey: "scripts")
+        UserDefaults.standard.set(current, forKey: "currentTab")
+    }
+
+    func rebuildTabs() {
+        tabColumn.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for i in scripts.indices {
+            let b = NSButton(title: "\(i + 1)", target: self, action: #selector(tabClicked(_:)))
+            b.tag = i
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 5
+            let selected = i == current
+            b.layer?.backgroundColor = selected ? NSColor(white: 0.2, alpha: 1).cgColor : NSColor.clear.cgColor
+            setTitle(b, "\(i + 1)", color: selected ? .white : NSColor(white: 0.45, alpha: 1))
+            b.toolTip = "⌘\(i + 1) · right-click to delete"
+            if scripts.count > 1 {
+                let menu = NSMenu()
+                let item = NSMenuItem(title: "Delete tab \(i + 1)", action: #selector(deleteTab(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i
+                menu.addItem(item)
+                b.menu = menu
+            }
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            tabColumn.addArrangedSubview(b)
+        }
+        if scripts.count < maxTabs {
+            let plus = makeButton("+", #selector(addTab))
+            plus.toolTip = "New tab"
+            plus.translatesAutoresizingMaskIntoConstraints = false
+            plus.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            plus.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            tabColumn.addArrangedSubview(plus)
+        }
+    }
+
+    /// Store the visible text and position back into the current tab.
+    func stashCurrent() {
+        scripts[current] = textView.string
+        positions[current] = targetPos
+    }
+
+    @objc func tabClicked(_ b: NSButton) { selectTab(b.tag) }
+
+    func selectTab(_ i: Int) {
+        guard i != current, scripts.indices.contains(i) else { return }
+        let wasEditing = editing
+        stashCurrent()
+        current = i
+        saveScripts()
+        textView.string = scripts[i]
+        rebuildTabs()
+        if wasEditing || scripts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            setEditing(true)
+        } else {
+            showScript(at: positions[i])
+            if listening { carry = []; startTask() }   // forget words heard for the other tab
+        }
+    }
+
+    @objc func addTab() {
+        guard scripts.count < maxTabs else { return }
+        stashCurrent()
+        scripts.append("")
+        positions.append(0)
+        current = scripts.count - 1
+        saveScripts()
+        textView.string = ""
+        rebuildTabs()
+        setEditing(true)
+    }
+
+    @objc func deleteTab(_ item: NSMenuItem) {
+        let i = item.tag
+        guard scripts.count > 1, scripts.indices.contains(i) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete tab \(i + 1)?"
+        alert.informativeText = "Its text will be gone."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        stashCurrent()
+        scripts.remove(at: i)
+        positions.remove(at: i)
+        if current >= i && current > 0 { current -= 1 }
+        saveScripts()
+        textView.string = scripts[current]
+        rebuildTabs()
+        if editing { applyBase() } else { showScript(at: positions[current]) }
+    }
+
+    // MARK: Text + styling
+
+    func retokenize() {
+        let s = textView.string as NSString
+        let regex = try! NSRegularExpression(pattern: "\\S+")
+        tokens = regex.matches(in: textView.string, range: NSRange(location: 0, length: s.length)).compactMap { m in
+            let n = normalize(s.substring(with: m.range))
+            return n.isEmpty ? nil : Token(range: m.range, norm: n)
+        }
+    }
+
+    var contextWords: [String] {
+        var seen = Set<String>(), out: [String] = []
+        let s = textView.string as NSString
+        for t in tokens where t.norm.count >= 4 {
+            let w = s.substring(with: t.range).trimmingCharacters(in: .punctuationCharacters)
+            if seen.insert(w.lowercased()).inserted { out.append(w) }
+            if out.count >= 100 { break }
+        }
+        return out
+    }
+
+    func baseAttributes() -> [NSAttributedString.Key: Any] {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = fontSize * 0.35
+        return [.font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .medium),
+                .foregroundColor: upcoming, .paragraphStyle: p]
+    }
+
+    func applyBase() {
+        guard let storage = textView.textStorage else { return }
+        let attrs = baseAttributes()
+        storage.beginEditing()
+        storage.setAttributes(attrs, range: NSRange(location: 0, length: storage.length))
+        storage.endEditing()
+        textView.typingAttributes = attrs
+    }
+
+    func showScript(at position: Int) {
+        retokenize()
+        pos = min(position, tokens.count)
+        targetPos = pos
+        applyBase()
+        render()
+        updatePad()
+        scrollToCurrent(animated: false, force: true)
+    }
+
+    func render() {
+        guard !editing, let storage = textView.textStorage else { return }
+        let full = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        storage.addAttribute(.foregroundColor, value: upcoming, range: full)
+        storage.removeAttribute(.backgroundColor, range: full)
+        if pos > 0, pos - 1 < tokens.count {
+            storage.addAttribute(.foregroundColor, value: spoken,
+                                 range: NSRange(location: 0, length: NSMaxRange(tokens[pos - 1].range)))
+        }
+        if pos < tokens.count {
+            storage.addAttribute(.backgroundColor, value: currentBG, range: tokens[pos].range)
+        }
+        storage.endEditing()
+    }
+
+    func updatePad() {
+        textView.bottomPad = scrollView.contentSize.height
+        textView.setFrameSize(textView.frame.size)
+    }
+
+    /// Scrolls so the current line sits about a third of the way down.
+    /// Only moves when the line changes (or when forced), so the text
+    /// steps up a line at a time instead of twitching on every word.
+    func scrollToCurrent(animated: Bool, force: Bool = false) {
+        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return }
+        let clip = scrollView.contentView
+        var y: CGFloat = 0
+        var lineY: CGFloat = 0
+        if !tokens.isEmpty {
+            let idx = min(pos, tokens.count - 1)
+            lm.ensureLayout(for: tc)
+            let glyphs = lm.glyphRange(forCharacterRange: tokens[idx].range, actualCharacterRange: nil)
+            let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+            lineY = rect.minY
+            y = max(0, rect.minY + textView.textContainerOrigin.y - clip.bounds.height * 0.3 + rect.height * 0.5)
+            y = min(y, max(0, textView.frame.height - clip.bounds.height))
+        }
+        if !force && abs(lineY - lastLineY) < 1 { return }
+        lastLineY = lineY
+        let target = NSPoint(x: 0, y: y)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.45
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                clip.animator().setBoundsOrigin(target)
+            }
+        } else {
+            clip.setBoundsOrigin(target)
+        }
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    // MARK: Moving through the script
+
+    /// Glide the highlight toward where the speech is, a word at a time,
+    /// so it sweeps across the line rather than jumping.
+    func moveToward(_ target: Int) {
+        targetPos = min(max(target, 0), tokens.count)
+        guard stepTimer == nil else { return }
+        stepTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            if self.pos == self.targetPos {
+                t.invalidate(); self.stepTimer = nil
+                if self.pos >= self.tokens.count && self.listening { self.stopListening(status: "done ✓") }
+                return
+            }
+            let gap = self.targetPos - self.pos
+            self.pos += gap > 0 ? max(1, gap / 3) : -1
+            self.render()
+            self.scrollToCurrent(animated: true)
+        }
+    }
+
+    func jump(to i: Int) {
+        guard !editing else { return }
+        stepTimer?.invalidate(); stepTimer = nil
+        pos = min(max(i, 0), tokens.count)
+        targetPos = pos
+        render()
+        scrollToCurrent(animated: true)
+    }
+
+    // MARK: Actions
+
+    func setEditing(_ on: Bool) {
+        if on {
+            stopListening()
+            stepTimer?.invalidate(); stepTimer = nil
+            editing = true
+            textView.isEditable = true
+            textView.isSelectable = true
+            clickRecognizer.isEnabled = false
+            applyBase()
+            window.makeFirstResponder(textView)
+            setStatus("paste your script, then press done")
+        } else {
+            editing = false
+            stashCurrent()
+            saveScripts()
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.isEditable = false
+            textView.isSelectable = false
+            clickRecognizer.isEnabled = true
+            showScript(at: 0)
+            setStatus("space = start/stop · ←/→ nudge · click a word to jump")
+        }
+        updateButtons()
+    }
+
+    @objc func toggleEdit() { setEditing(!editing) }
+    @objc func toggleListen() { listening ? stopListening(status: "paused") : startListening() }
+    @objc func recenter() { if !editing { scrollToCurrent(animated: true, force: true) } }
+    @objc func smallerText() { changeFont(-2) }
+    @objc func biggerText() { changeFont(2) }
+
+    func changeFont(_ d: CGFloat) {
+        fontSize = min(max(fontSize + d, 12), 72)
+        UserDefaults.standard.set(Double(fontSize), forKey: "fontSize")
+        applyBase()
+        render()
+        updatePad()
+        scrollToCurrent(animated: false, force: true)
+    }
+
+    @objc func clicked(_ g: NSClickGestureRecognizer) {
+        guard !editing else { return }
+        let idx = textView.characterIndexForInsertion(at: g.location(in: textView))
+        if let t = tokens.firstIndex(where: { NSMaxRange($0.range) > idx }) { jump(to: t) }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard textView != nil else { return }
+        updatePad()
+        if !editing { scrollToCurrent(animated: false, force: true) }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if editing { stashCurrent() }
+        saveScripts()
+    }
+
+    // MARK: Speech
+
+    /// Asks for access only the first time; after that macOS remembers.
+    func ensureAccess(_ done: @escaping (String?) -> Void) {
+        func mic() {
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized: done(nil)
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .audio) { ok in
+                    DispatchQueue.main.async { done(ok ? nil : "allow Microphone in System Settings › Privacy") }
+                }
+            default: done("allow Microphone in System Settings › Privacy")
+            }
+        }
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: mic()
+        case .notDetermined:
+            SFSpeechRecognizer.requestAuthorization { s in
+                DispatchQueue.main.async { s == .authorized ? mic() : done("allow Speech Recognition in System Settings › Privacy") }
+            }
+        default: done("allow Speech Recognition in System Settings › Privacy")
+        }
+    }
+
+    func startListening() {
+        guard !listening, !editing else { return }
+        if targetPos >= tokens.count { jump(to: 0) }
+        ensureAccess { problem in
+            if let problem { self.setStatus(problem); return }
+            self.beginAudio()
+        }
+    }
+
+    /// Starts the mic with Apple's voice processing turned on. That is the
+    /// echo cancellation video-call apps use: it subtracts whatever your Mac
+    /// is playing (the other person's voice) from the mic, so the prompter
+    /// follows you and not them. Falls back to the plain mic if unavailable.
+    func beginAudio() {
+        guard let recognizer, recognizer.isAvailable else { setStatus("speech recognizer unavailable"); return }
+        var echoCancel = true
+        if !startEngine(voiceProcessing: true) {
+            echoCancel = false
+            audioEngine = AVAudioEngine()
+            guard startEngine(voiceProcessing: false) else { setStatus("couldn't start the microphone"); return }
+        }
+        listening = true
+        carry = []
+        startTask()
+        setStatus("● listening" + (echoCancel ? " · ignoring call audio" : ""))
+        updateButtons()
+    }
+
+    func startEngine(voiceProcessing: Bool) -> Bool {
+        let input = audioEngine.inputNode
+        if voiceProcessing {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    .init(enableAdvancedDucking: false, duckingLevel: .min)   // don't turn the call down
+            } catch { return false }
+        }
+        _ = audioEngine.mainMixerNode   // voice processing needs the output side wired up
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
+            self?.request?.append(buf)
+        }
+        audioEngine.prepare()
+        do { try audioEngine.start(); return true } catch {
+            input.removeTap(onBus: 0)
+            return false
+        }
+    }
+
+    func startTask() {
+        guard listening, let recognizer else { return }
+        task?.cancel()
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        req.taskHint = .dictation
+        req.contextualStrings = contextWords
+        request = req
+        lastHeard = []
+        generation += 1
+        let gen = generation
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation, self.listening else { return }
+                if let result {
+                    self.handle(result.bestTranscription.formattedString)
+                    if result.isFinal { self.restartTask(); return }
+                }
+                if error != nil {
+                    // Recognition sessions end on long pauses or time limits; start a fresh one.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        if gen == self.generation { self.restartTask() }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keep the last few words as context so tracking resumes smoothly after a pause.
+    func restartTask() {
+        carry = Array((carry + lastHeard).suffix(6))
+        startTask()
+    }
+
+    func stopListening(status: String = "") {
+        guard listening else { return }
+        listening = false
+        generation += 1
+        task?.cancel()
+        task = nil
+        request = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
+        audioEngine = AVAudioEngine()
+        updateButtons()
+        setStatus(status)
+    }
+
+    func handle(_ transcript: String) {
+        lastHeard = transcript.split(whereSeparator: { $0.isWhitespace })
+            .map { normalizeHeard(String($0)) }.filter { !$0.isEmpty }
+        if let g = alignSpeech(heard: carry + lastHeard, script: tokens, from: targetPos) {
+            moveToward(g + 1)
+        }
+    }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let prompter = Pulsar()
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit Pulsar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem(); main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        NSApp.mainMenu = main
+
+        prompter.build()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        if prompter.editing { prompter.stashCurrent() }
+        prompter.saveScripts()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

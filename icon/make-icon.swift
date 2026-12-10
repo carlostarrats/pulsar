@@ -1,99 +1,85 @@
-// Draws the app icon: stacked waveform lines, white on black.
-// Run: swift icon/make-icon.swift  (writes icon/AppIcon.icns)
+// Draws the app icon: three overlapping waves on black, each lit at its
+// crest and fading into the dark below, brighter toward the front.
+// Run: swift icon/make-icon.swift  (writes icon/AppIcon.icns and icon/icon.png)
 
 import AppKit
 
-let size = 1024
-let here = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+struct Peak { let c: Double; let w: Double; let h: Double }   // centre, width (0–1 across), height
+struct Wave { let base: CGFloat; let peaks: [Peak] }
 
-var seed: UInt64 = 0x5eed_1234
-func rand() -> Double {
-    seed = seed &* 6364136223846793005 &+ 1442695040888963407
-    return Double(seed >> 11) / Double(1 << 53)
+// Back to front.
+let waves: [Wave] = [
+    Wave(base: 590, peaks: [Peak(c: 0.30, w: 0.112, h: 154), Peak(c: 0.62, w: 0.104, h: 112), Peak(c: 0.85, w: 0.08, h: 56)]),
+    Wave(base: 420, peaks: [Peak(c: 0.20, w: 0.088, h: 70), Peak(c: 0.50, w: 0.112, h: 196), Peak(c: 0.76, w: 0.096, h: 98)]),
+    Wave(base: 250, peaks: [Peak(c: 0.36, w: 0.128, h: 182), Peak(c: 0.66, w: 0.096, h: 126)]),
+]
+
+func curve(_ w: Wave, _ left: CGFloat, _ right: CGFloat) -> [CGPoint] {
+    stride(from: left, through: right, by: 2).map { x in
+        let t = Double((x - left) / (right - left))
+        let y = w.peaks.reduce(0.0) { $0 + $1.h * exp(-pow((t - $1.c) / $1.w, 2)) }
+        return CGPoint(x: x, y: w.base + CGFloat(y))
+    }
 }
 
 func draw(_ ctx: CGContext) {
-    let s = CGFloat(size)
-    // Rounded square on a transparent canvas, macOS icon proportions.
+    let gray = CGColorSpaceCreateDeviceGray()
     let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let shape = CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil)
-    ctx.addPath(shape)
-    ctx.setFillColor(CGColor(gray: 0.04, alpha: 1))
-    ctx.fillPath()
-    ctx.addPath(shape)
+    ctx.addPath(CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil))
     ctx.clip()
+    let bg = CGGradient(colorsSpace: gray, colors: [CGColor(gray: 0.06, alpha: 1), CGColor(gray: 0.02, alpha: 1)] as CFArray,
+                        locations: [0, 1])!
+    ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: 924), end: CGPoint(x: 0, y: 100), options: [])
 
-    let lines = 18
-    let left: CGFloat = 230, right: CGFloat = 794
-    let top: CGFloat = 700, bottom: CGFloat = 250
-    let gap = (top - bottom) / CGFloat(lines - 1)
-
-    // Back (top) line first; each nearer line covers what's behind it.
-    for k in 0..<lines {
-        let base = top - CGFloat(k) * gap
-        let bumps = (0..<4).map { _ in (c: 0.5 + (rand() - 0.5) * 0.35, w: 0.025 + rand() * 0.05, h: 0.4 + rand() * 0.9) }
-        let path = CGMutablePath()
-        var pts: [CGPoint] = []
-        var x = left
-        while x <= right {
-            let t = Double((x - left) / (right - left))
-            // Quiet at the edges, busy in the middle.
-            let env = exp(-pow((t - 0.5) / 0.17, 2))
-            var y = 0.0
-            for b in bumps { y += b.h * exp(-pow((t - b.c) / b.w, 2)) }
-            y = y * env * 52 + (rand() - 0.5) * 2.5 * (0.3 + env)
-            pts.append(CGPoint(x: x, y: base + CGFloat(max(y, 0))))
-            x += 4
-        }
-        path.move(to: CGPoint(x: left, y: base - gap * 2))
-        pts.forEach { path.addLine(to: $0) }
-        path.addLine(to: CGPoint(x: right, y: base - gap * 2))
-        path.closeSubpath()
-        ctx.addPath(path)
-        ctx.setFillColor(CGColor(gray: 0.04, alpha: 1))
-        ctx.fillPath()
-
-        let line = CGMutablePath()
-        line.addLines(between: pts)
-        ctx.addPath(line)
-        ctx.setStrokeColor(CGColor(gray: 0.96, alpha: 1))
-        ctx.setLineWidth(5.5)
-        ctx.setLineJoin(.round)
-        ctx.setLineCap(.round)
-        ctx.strokePath()
+    for (k, w) in waves.enumerated() {
+        let t = CGFloat(k) / CGFloat(waves.count - 1)
+        let crest = 0.3 + (0.92 - 0.3) * t
+        let pts = curve(w, 100, 924)
+        let area = CGMutablePath()
+        area.move(to: CGPoint(x: 100, y: 0))
+        pts.forEach { area.addLine(to: $0) }
+        area.addLine(to: CGPoint(x: 924, y: 0))
+        area.closeSubpath()
+        ctx.saveGState()
+        ctx.addPath(area); ctx.clip()
+        let top = w.base + CGFloat(w.peaks.map(\.h).max() ?? 0)
+        let fade = CGGradient(colorsSpace: gray, colors: [CGColor(gray: crest, alpha: 1), CGColor(gray: 0.03, alpha: 1)] as CFArray,
+                              locations: [0, 1])!
+        ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: w.base - 200),
+                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.restoreGState()
     }
-    _ = s
 }
 
-let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
-                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                           bytesPerRow: 0, bitsPerPixel: 0)!
+func bitmap(_ px: Int) -> NSBitmapImageRep {
+    NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
+                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+}
+
+let here = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+let master = bitmap(1024)
 NSGraphicsContext.saveGraphicsState()
-NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: master)
 draw(NSGraphicsContext.current!.cgContext)
 NSGraphicsContext.restoreGraphicsState()
+try! master.representation(using: .png, properties: [:])!.write(to: here.appendingPathComponent("icon.png"))
 
 let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("AppIcon.iconset")
 try? FileManager.default.removeItem(at: iconset)
 try! FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
-let master = NSImage(size: NSSize(width: size, height: size))
-master.addRepresentation(rep)
-for px in [16, 32, 64, 128, 256, 512, 1024] {
-    let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
-                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                             bytesPerRow: 0, bitsPerPixel: 0)!
+let image = NSImage(size: NSSize(width: 1024, height: 1024))
+image.addRepresentation(master)
+let names: [(Int, String)] = [(16, "16x16"), (32, "16x16@2x"), (32, "32x32"), (64, "32x32@2x"), (128, "128x128"),
+                              (256, "128x128@2x"), (256, "256x256"), (512, "256x256@2x"), (512, "512x512"), (1024, "512x512@2x")]
+for (px, name) in names {
+    let rep = bitmap(px)
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r)
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     NSGraphicsContext.current!.imageInterpolation = .high
-    master.draw(in: NSRect(x: 0, y: 0, width: px, height: px))
+    image.draw(in: NSRect(x: 0, y: 0, width: px, height: px))
     NSGraphicsContext.restoreGraphicsState()
-    let png = r.representation(using: .png, properties: [:])!
-    let names: [(Int, String)] = [(16, "16x16"), (32, "16x16@2x"), (32, "32x32"), (64, "32x32@2x"),
-                                  (128, "128x128"), (256, "128x128@2x"), (256, "256x256"), (512, "256x256@2x"),
-                                  (512, "512x512"), (1024, "512x512@2x")]
-    for (p, n) in names where p == px { try! png.write(to: iconset.appendingPathComponent("icon_\(n).png")) }
+    try! rep.representation(using: .png, properties: [:])!.write(to: iconset.appendingPathComponent("icon_\(name).png"))
 }
-try! rep.representation(using: .png, properties: [:])!.write(to: here.appendingPathComponent("icon.png"))
 
 let p = Process()
 p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
